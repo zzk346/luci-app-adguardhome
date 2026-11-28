@@ -109,8 +109,85 @@ force_reload(){
 	_isrunning && procd_send_signal "$CONFIGURATION" || start
 }
 
+# 读取 lan 接口地址，作为 DHCP 下发给客户端的 DNS 服务器地址
+get_lan_ip()
+{
+	# 优先使用 lan 接口配置的静态地址
+	local lanip="$(uci get network.lan.ipaddr 2>/dev/null)"
+	# 未获取到地址时回退到 OpenWrt 默认地址
+	[ -z "$lanip" ] && lanip="192.168.1.1"
+	# 输出最终地址
+	echo "$lanip"
+}
+
+# 在 lan 的 DHCP 选项中下发 option 6（DNS），让客户端使用本机 AdGuardHome 作为 DNS
+add_dhcp_option()
+{
+	# 获取本机 lan 地址，作为下发的 DNS 地址
+	local lanip="$(get_lan_ip)"
+	# 组装要下发的 option 6 取值
+	local value="6,$lanip"
+	# 读取插件上次下发的取值，用于判断是否重复或已失效
+	local old="$(uci get AdGuardHome.AdGuardHome.adg_dhcp_option 2>/dev/null)"
+	# 上次取值与本次不一致时（例如 lan 地址被修改），先删除旧值
+	if [ -n "$old" ] && [ "$old" != "$value" ]; then
+		# 从 DHCP 选项中移除旧的下发值
+		uci del_list dhcp.lan.dhcp_option="$old" 2>/dev/null
+		# 立即提交，避免后续分支提前返回时旧值仍在生效
+		uci commit dhcp
+	fi
+	# 本插件已经下发过同样的取值，无需重复添加
+	if [ "$old" == "$value" ]; then
+		# 返回 1 表示本次未新增 DHCP 选项
+		return 1
+	fi
+	# 已存在以 6, 开头的 DNS 选项时视为用户自定义配置，不覆盖也不接管
+	if uci get dhcp.lan.dhcp_option 2>/dev/null | grep -qE '(^| )6,'; then
+		# 清除可能残留的标记，避免后续误删用户原有配置
+		uci delete AdGuardHome.AdGuardHome.adg_dhcp_option 2>/dev/null
+		# 提交插件配置
+		uci commit AdGuardHome
+		# 返回 1 表示本次未修改 DHCP 选项
+		return 1
+	fi
+	# 向 lan 的 DHCP 选项追加 option 6，值为本机地址
+	uci add_list dhcp.lan.dhcp_option="$value"
+	# 记录本次添加的值，切换模式或关闭服务时据此精确删除
+	uci set AdGuardHome.AdGuardHome.adg_dhcp_option="$value"
+	# 提交 dhcp 配置
+	uci commit dhcp
+	# 提交插件配置
+	uci commit AdGuardHome
+	# 返回 0 表示 DHCP 选项已变更
+	return 0
+}
+
+# 删除由插件添加的 lan DHCP option 6
+del_dhcp_option()
+{
+	# 读取插件记录的 DHCP 选项值，没有记录说明不是插件添加的
+	local added="$(uci get AdGuardHome.AdGuardHome.adg_dhcp_option 2>/dev/null)"
+	# 无记录时直接返回 1，不做任何修改
+	[ -z "$added" ] && return 1
+	# 只删除插件自己添加的那一项，保留用户原有 DHCP 选项
+	uci del_list dhcp.lan.dhcp_option="$added" 2>/dev/null
+	# 清除标记，避免重复删除
+	uci delete AdGuardHome.AdGuardHome.adg_dhcp_option 2>/dev/null
+	# 提交 dhcp 配置
+	uci commit dhcp
+	# 提交插件配置
+	uci commit AdGuardHome
+	# 返回 0 表示 DHCP 选项已变更
+	return 0
+}
+
 rm_port53()
 {
+	# 退出 53 端口替换模式，先删除插件下发的 DHCP option 6
+	# 记录 DHCP 选项是否发生变化，用于决定是否重启 dnsmasq
+	local dhcp_changed=0
+	# 尝试删除插件添加的 option 6，成功时标记为已变更
+	del_dhcp_option && dhcp_changed=1
 	local AdGuardHome_PORT=$(config_editor "dns.port" "" "$configpath" "1")
 	dnsmasq_port=$(uci get dhcp.@dnsmasq[0].port 2>/dev/null)
 	if [ -z "$dnsmasq_port" ]; then
@@ -121,6 +198,8 @@ rm_port53()
 			dnsmasq_port="1745"
 		fi
 	elif [ "$dnsmasq_port" == "53" ]; then
+		# dnsmasq 已在 53 端口，DHCP 选项有变化时重启使其恢复默认 DNS 下发
+		[ "$dhcp_changed" == "1" ] && /etc/init.d/dnsmasq restart
 		return
 	fi
 	config_editor "dns.port" "$dnsmasq_port" "$configpath"
@@ -131,6 +210,11 @@ rm_port53()
 
 use_port53()
 {
+	# 切换为 53 端口替换模式，向 lan 下发 DHCP option 6，让客户端把本机当作 DNS
+	# 记录 DHCP 选项是否发生变化，用于决定是否重启 dnsmasq
+	local dhcp_changed=0
+	# 写入 option 6，成功时标记为已变更
+	add_dhcp_option && dhcp_changed=1
 	local AdGuardHome_PORT=$(config_editor "dns.port" "" "$configpath" "1")
 	dnsmasq_port=$(uci get dhcp.@dnsmasq[0].port 2>/dev/null)
 	if [ -z "$dnsmasq_port" ]; then
@@ -141,6 +225,8 @@ use_port53()
 			AdGuardHome_PORT="1745"
 		fi
 	elif [ "$AdGuardHome_PORT" == "53" ]; then
+		# AdGuardHome 已占用 53 端口，DHCP 选项有变化时重启 dnsmasq 让新选项生效
+		[ "$dhcp_changed" == "1" ] && /etc/init.d/dnsmasq restart
 		return
 	fi
 	config_editor "dns.port" "53" "$configpath"
