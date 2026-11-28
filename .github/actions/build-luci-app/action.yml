@@ -37,7 +37,12 @@ runs:
       run: |
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive \
-          apt-get install -y curl git tar zstd rsync python3 python3-pip
+          apt-get install -y curl git tar zstd rsync python3 python3-pip python3-setuptools
+        # OpenWrt 21.02（legacy）SDK 的前置检查只识别 python3.5~3.9，
+        # ubuntu-24.04 只带 Python 3.12，因此给 3.9 建一个指向系统 python3 的别名。
+        sudo ln -sf /usr/bin/python3 /usr/local/bin/python3.9
+        # 21.02 SDK 还会检查 distutils，Python 3.12 已移除该模块，
+        # 安装 setuptools 后 import distutils 可用（setuptools 提供兼容层）。
         # ubuntu-24.04 的系统 Python 受 PEP 668 保护，安装 po2lmo 需加 --break-system-packages
         python3 -m pip install --break-system-packages --upgrade po2lmo
 
