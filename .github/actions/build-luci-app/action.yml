@@ -36,13 +36,10 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt install software-properties-common
-        sudo add-apt-repository ppa:deadsnakes/ppa
-        sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive \
-          apt-get install -y curl git tar zstd python3-pip python3.9 python3.9-distutils
-        pip3 install --upgrade pip
-        pip3 install po2lmo
+          apt-get install -y curl git tar zstd rsync python3 python3-pip
+        # ubuntu-24.04 的系统 Python 受 PEP 668 保护，安装 po2lmo 需加 --break-system-packages
+        python3 -m pip install --break-system-packages --upgrade po2lmo
 
     - name: Download Legacy OpenWrt SDK
       shell: bash
@@ -58,9 +55,18 @@ runs:
       shell: bash
       run: |
         mkdir -p /tmp/SNAPSDK
-        curl -SLk --connect-timeout 30 --retry 2 \
-          "${{ inputs['snapsdk-url'] }}" \
-          -o /tmp/SNAPSDK.tar.zst
+        # 优先使用传入的 snapshot SDK 地址
+        if ! curl -fSLk --connect-timeout 30 --retry 2 \
+            "${{ inputs['snapsdk-url'] }}" \
+            -o /tmp/SNAPSDK.tar.zst; then
+          # snapshot 的 SDK 文件名会随 GCC 版本变化，地址失效时从官方目录自动获取最新版
+          sdk_file="$(curl -sL https://downloads.openwrt.org/snapshots/targets/x86/64/ \
+            | grep -oE 'openwrt-sdk-x86-64[^"<]*\.tar\.zst' | head -n1)"
+          echo "指定地址不可用，自动使用: ${sdk_file}"
+          curl -fSLk --retry 2 \
+            "https://downloads.openwrt.org/snapshots/targets/x86/64/${sdk_file}" \
+            -o /tmp/SNAPSDK.tar.zst
+        fi
         zstd -d /tmp/SNAPSDK.tar.zst
         tar xf /tmp/SNAPSDK.tar \
             --strip-components=1 -C /tmp/SNAPSDK
