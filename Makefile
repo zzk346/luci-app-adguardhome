@@ -32,6 +32,10 @@ endef
 
 define Package/$(PKG_NAME)/postinst
 #!/bin/sh
+	# 安装后修正脚本执行权限，避免 /etc/init.d/AdGuardHome 因打包时权限为 0644 而无法执行
+	[ -n "$${IPKG_INSTROOT}" ] || chmod 755 /etc/init.d/AdGuardHome 2>/dev/null
+	# 辅助脚本由 cron/procd 直接调用，同样需要可执行权限
+	[ -n "$${IPKG_INSTROOT}" ] || chmod 755 /usr/share/AdGuardHome/*.sh 2>/dev/null
 	/etc/init.d/AdGuardHome enable >/dev/null 2>&1
 	enable=$(uci get AdGuardHome.AdGuardHome.enabled 2>/dev/null)
 	if [ "$enable" == "1" ]; then
