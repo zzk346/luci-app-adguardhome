@@ -114,6 +114,8 @@ get_lan_ip()
 {
 	# 优先使用 lan 接口配置的静态地址
 	local lanip="$(uci get network.lan.ipaddr 2>/dev/null)"
+	# 配置中可能带前缀长度（如 192.168.1.1/24），DHCP option 6 只需要地址
+	lanip="${lanip%%/*}"
 	# 未获取到地址时回退到 OpenWrt 默认地址
 	[ -z "$lanip" ] && lanip="192.168.1.1"
 	# 输出最终地址
