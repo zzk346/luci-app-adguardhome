@@ -183,6 +183,25 @@ del_dhcp_option()
 	return 0
 }
 
+# 关闭 dnsmasq 的 DNS 重定向（DNS 劫持），避免与 AdGuardHome 接管 DNS 冲突
+# 仅在服务启动时关闭，关闭服务时不做恢复
+disable_dns_redirect()
+{
+	# 该选项由部分固件的 DHCP/DNS 页面提供，不存在时直接跳过
+	local cur="$(uci -q get dhcp.@dnsmasq[0].dns_redirect 2>/dev/null)"
+	# 无此选项或已经是关闭状态，无需处理
+	[ -z "$cur" ] && return 1
+	[ "$cur" == "0" ] && return 1
+	# 关闭 DNS 劫持
+	uci set dhcp.@dnsmasq[0].dns_redirect="0"
+	# 提交配置
+	uci commit dhcp
+	# 重启 dnsmasq 让改动立即生效
+	/etc/init.d/dnsmasq restart
+	# 返回 0 表示本次有修改
+	return 0
+}
+
 rm_port53()
 {
 	# 退出 53 端口替换模式，先删除插件下发的 DHCP option 6
@@ -472,6 +491,8 @@ start_service() {
 		_do_redirect 0
 		return
 	fi
+	# 启动服务时关闭 dnsmasq 的 DNS 重定向（DNS 劫持）
+	disable_dns_redirect
 	#what need to do before reload
 	config_get workdir $CONFIGURATION workdir "/usr/bin/AdGuardHome"
 	grep -q "ipset.txt" $configpath 2>/dev/null && ipst=1
